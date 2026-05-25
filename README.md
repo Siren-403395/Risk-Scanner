@@ -82,10 +82,10 @@ data/sample_subset/stars/zhang_linghe/
 data/sample_subset/stars/zhao_liying/
 ```
 
-Run:
+Recommended run:
 
 ```powershell
-python scripts/collect_wikimedia_images.py --names data/celebrity_names.csv --max-images 8
+python scripts/collect_wikimedia_images.py --names data/celebrity_names.csv --max-images 5 --max-candidates 12 --delay 2.0
 ```
 
 The script uses `normalized_name` from `data/celebrity_names.csv` as the output folder. For example, `Yang Mi` is saved to `data/sample_subset/stars/yangmi/`, not `yang_mi`.
