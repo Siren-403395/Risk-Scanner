@@ -19,21 +19,21 @@ from src.inference.extract_style import ClipStyleExtractor
 
 
 LOGGER = get_logger(__name__)
+METADATA_COLUMNS = [
+    "image_id",
+    "celebrity_name",
+    "file_path",
+    "sha256",
+    "embedding_type",
+    "model_name",
+    "model_version",
+]
+FAILED_COLUMNS = ["image_id", "celebrity_name", "file_path", "failure_reason"]
 
 
 def _empty_metadata(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(
-        columns=[
-            "image_id",
-            "celebrity_name",
-            "file_path",
-            "sha256",
-            "embedding_type",
-            "model_name",
-            "model_version",
-        ]
-    ).to_csv(path, index=False)
+    pd.DataFrame(columns=METADATA_COLUMNS).to_csv(path, index=False)
 
 
 def _write_index(vectors: list[np.ndarray], output_path: Path) -> None:
@@ -77,7 +77,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     if manifest.empty:
         _empty_metadata(face_metadata_path)
         _empty_metadata(clip_metadata_path)
-        pd.DataFrame(columns=["image_id", "file_path", "reason"]).to_csv(failed_path, index=False)
+        pd.DataFrame(columns=FAILED_COLUMNS).to_csv(failed_path, index=False)
         LOGGER.warning("Manifest is empty; no indexes were built.")
         return {
             "total_images": 0,
@@ -113,8 +113,9 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
             failed_rows.append(
                 {
                     "image_id": row["image_id"],
+                    "celebrity_name": row["celebrity_name"],
                     "file_path": str(image_path),
-                    "reason": face_embedder.last_error or "Face embedding unavailable",
+                    "failure_reason": face_embedder.last_error or "Face embedding unavailable",
                 }
             )
         else:
@@ -155,9 +156,17 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     if clip_vectors:
         _write_index(clip_vectors, index_dir / "clip.index")
 
-    pd.DataFrame(face_rows).to_csv(face_metadata_path, index=False)
-    pd.DataFrame(clip_rows).to_csv(clip_metadata_path, index=False)
-    pd.DataFrame(failed_rows, columns=["image_id", "file_path", "reason"]).to_csv(failed_path, index=False)
+    if face_rows:
+        pd.DataFrame(face_rows, columns=METADATA_COLUMNS).to_csv(face_metadata_path, index=False)
+    else:
+        _empty_metadata(face_metadata_path)
+
+    if clip_rows:
+        pd.DataFrame(clip_rows, columns=METADATA_COLUMNS).to_csv(clip_metadata_path, index=False)
+    else:
+        _empty_metadata(clip_metadata_path)
+
+    pd.DataFrame(failed_rows, columns=FAILED_COLUMNS).to_csv(failed_path, index=False)
 
     stats = {
         "total_images": int(len(manifest)),

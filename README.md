@@ -33,6 +33,14 @@ pip install -r requirements.txt
 
 If `insightface` or `onnxruntime` installation fails, install Visual C++ build tools and retry. CPU mode is the default.
 
+The first `build_index` run may download the InsightFace `buffalo_l` model from GitHub if it is not cached yet. The usual Windows cache path is:
+
+```text
+C:\Users\{username}\.insightface\models\buffalo_l
+```
+
+Later runs reuse the local cached model.
+
 ## Data Preparation
 
 Place celebrity reference images under:
@@ -50,6 +58,66 @@ data/sample_subset/stars/example_star/reference_02.png
 ```
 
 Do not add unauthorized or scraped celebrity images to a commercial production library without business and legal approval.
+
+For a quick local dataset check:
+
+```powershell
+python scripts/check_star_dataset.py --stars-dir data/sample_subset/stars
+```
+
+This writes `artifacts/embeddings/star_dataset_check.csv`. The folder name `yangmi` works normally. If you later want more uniform romanization, `yang_mi` is optional; renaming is not required.
+
+## 快速准备 MVP 明星测试图库
+
+`scripts/collect_wikimedia_images.py` can semi-automatically collect MVP test images from Wikimedia Commons / Wikidata / Wikipedia public APIs. It is only for MVP technical validation and does not represent formal commercial authorization.
+
+Default local celebrity directories:
+
+```text
+data/sample_subset/stars/fan_bingbing/
+data/sample_subset/stars/hou_minghao/
+data/sample_subset/stars/song_weilong/
+data/sample_subset/stars/yangmi/
+data/sample_subset/stars/zhang_linghe/
+data/sample_subset/stars/zhao_liying/
+```
+
+Run:
+
+```powershell
+python scripts/collect_wikimedia_images.py --names data/celebrity_names.csv --max-images 8
+```
+
+The script uses `normalized_name` from `data/celebrity_names.csv` as the output folder. For example, `Yang Mi` is saved to `data/sample_subset/stars/yangmi/`, not `yang_mi`.
+
+It writes source metadata to:
+
+```text
+data/sample_subset/stars/_download_manifest.csv
+```
+
+After downloading, manual review is required. Delete:
+
+- group photos
+- wrong-person images
+- low-resolution images
+- non-frontal or unsuitable face images
+- severely occluded images
+- poster images
+- non-person images
+
+Compliance reminder:
+
+- These images are for MVP technical validation only.
+- They do not represent formal commercial authorization.
+- A production/company workflow must maintain an authorization register and data source review.
+
+Then run:
+
+```powershell
+python scripts/check_star_dataset.py --stars-dir data/sample_subset/stars
+python scripts/build_index.py --config configs/dev.yaml
+```
 
 ## Build Index
 
@@ -130,4 +198,3 @@ This MVP is designed to demonstrate workflow, evidence generation, and review lo
 - Do not directly use unauthorized scraped images in a commercial production library.
 - Original images, uploaded images, aligned face crops, embeddings, JSON reports, and review logs should all be treated as sensitive data.
 - **This tool is for internal similarity risk screening only and does not constitute a legal conclusion.**
-
