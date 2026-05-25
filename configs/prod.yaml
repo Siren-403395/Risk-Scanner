@@ -1,0 +1,4 @@
+# Production placeholder. Copy dev.yaml and replace paths, retention,
+# threshold versions, and model governance settings before use.
+extends: configs/dev.yaml
+

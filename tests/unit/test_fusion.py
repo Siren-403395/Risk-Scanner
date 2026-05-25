@@ -1,0 +1,20 @@
+import pytest
+
+from src.fusion.score_fusion import fuse_scores
+
+
+def test_face_clip_fusion():
+    assert fuse_scores(0.8, 0.2, face_weight=0.7, clip_weight=0.3) == pytest.approx(0.62)
+
+
+def test_clip_none_returns_face():
+    assert fuse_scores(0.8, None) == 0.8
+
+
+def test_face_none_returns_clip():
+    assert fuse_scores(None, 0.4) == 0.4
+
+
+def test_output_range():
+    assert fuse_scores(2.0, 2.0) == 1.0
+    assert fuse_scores(-1.0, -1.0) == 0.0

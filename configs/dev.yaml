@@ -1,0 +1,33 @@
+paths:
+  stars_dir: data/sample_subset/stars
+  anime_dir: data/sample_subset/anime
+  artifacts_dir: artifacts
+  index_dir: artifacts/indexes
+  embeddings_dir: artifacts/embeddings
+  aligned_faces_dir: artifacts/aligned_faces
+  uploads_dir: artifacts/uploads
+  reports_dir: artifacts/reports
+
+models:
+  face_model_name: buffalo_l
+  face_provider: CPUExecutionProvider
+  enable_clip: true
+  clip_model_name: ViT-B-32
+  clip_pretrained: laion2b_s34b_b79k
+
+retrieval:
+  top_k_images: 20
+  top_k_celebrities: 5
+  faiss_metric: inner_product
+
+risk:
+  low_max: 0.35
+  medium_max: 0.55
+  high_min: 0.55
+  face_weight: 0.7
+  clip_weight: 0.3
+
+app:
+  gradio_host: 127.0.0.1
+  gradio_port: 7860
+

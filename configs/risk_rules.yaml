@@ -1,0 +1,6 @@
+version: mvp-v0.1
+rules:
+  Low: Auto pass with log
+  Medium: Human edit review
+  High: Legal review or redesign
+

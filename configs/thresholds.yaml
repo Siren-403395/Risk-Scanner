@@ -1,0 +1,5 @@
+version: mvp-v0.1
+low_max: 0.35
+medium_max: 0.55
+high_min: 0.55
+

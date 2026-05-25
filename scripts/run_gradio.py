@@ -1,0 +1,150 @@
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.audit.audit_log import append_review_log
+from src.common.config import load_config
+from src.common.hashing import sha256_file
+from src.common.schemas import ReviewAction
+from src.evidence.build_evidence_pack import TOOL_WARNING, create_report, save_report
+from src.fusion.risk_router import get_recommended_action
+from src.retrieval.search_topk import SimilaritySearcher
+
+
+def _candidate_rows(candidates):
+    rows = []
+    for candidate in candidates:
+        rows.append(
+            {
+                "celebrity_name": candidate.celebrity_name,
+                "face_score": candidate.face_score,
+                "clip_score": candidate.clip_score,
+                "final_score": candidate.final_score,
+                "risk_level": candidate.risk_level,
+                "recommended_action": get_recommended_action(candidate.risk_level),
+            }
+        )
+    return pd.DataFrame(
+        rows,
+        columns=[
+            "celebrity_name",
+            "face_score",
+            "clip_score",
+            "final_score",
+            "risk_level",
+            "recommended_action",
+        ],
+    )
+
+
+def build_app(config_path: str):
+    import gradio as gr
+
+    config = load_config(config_path)
+    searcher = SimilaritySearcher(config_path)
+    uploads_dir = Path(config["paths"]["uploads_dir"])
+    reports_dir = Path(config["paths"]["reports_dir"])
+    uploads_dir.mkdir(parents=True, exist_ok=True)
+    reports_dir.mkdir(parents=True, exist_ok=True)
+
+    def run_scan(image_path: str | None, top_k: int):
+        if not image_path:
+            empty = pd.DataFrame(columns=["celebrity_name", "face_score", "clip_score", "final_score", "risk_level", "recommended_action"])
+            return empty, "No image uploaded", None, None
+
+        source = Path(image_path)
+        uploaded_path = uploads_dir / f"{source.stem}_{sha256_file(source)[:12]}{source.suffix or '.png'}"
+        shutil.copy2(source, uploaded_path)
+
+        candidates = searcher.search(uploaded_path, top_k_celebrities=int(top_k))
+        report = create_report(
+            uploaded_path,
+            candidates,
+            config,
+            failure_reason=searcher.last_failure_reason if not candidates else None,
+        )
+        report_path = save_report(report, reports_dir)
+        overall = report["risk_level"]
+        if report.get("failure_reason"):
+            overall = f"{overall} (scan incomplete: {report['failure_reason']})"
+        return _candidate_rows(candidates), overall, report_path, report
+
+    def save_review(report: dict | None, reviewer_action: str, reviewer_note: str):
+        if not report:
+            return "Run a scan before saving review."
+        results = report.get("top_k_results", [])
+        top1 = results[0] if results else {}
+        review = ReviewAction(
+            report_id=report["report_id"],
+            reviewer_action=reviewer_action,
+            reviewer_note=reviewer_note or "",
+            final_score=float(top1.get("final_score", 0.0)),
+            risk_level=report.get("risk_level", "Medium"),
+            top1_candidate=top1.get("celebrity_name"),
+        )
+        append_review_log(review, reports_dir / "review_log.csv")
+        return f"Saved review for {report['report_id']}."
+
+    with gr.Blocks(title="AI Character Celebrity Similarity Risk Scanner") as demo:
+        gr.Markdown("# AI Character Celebrity Similarity Risk Scanner")
+        gr.Markdown(f"**{TOOL_WARNING}**")
+        report_state = gr.State(value=None)
+
+        with gr.Row():
+            upload = gr.Image(label="Upload AI anime/3D character image", type="filepath")
+            with gr.Column():
+                top_k = gr.Slider(1, 10, value=int(config["retrieval"].get("top_k_celebrities", 5)), step=1, label="Top-K celebrities")
+                run_button = gr.Button("Run Similarity Scan", variant="primary")
+
+        results = gr.Dataframe(label="Top-K candidates", interactive=False)
+        overall_risk = gr.Textbox(label="Overall risk level", interactive=False)
+        report_file = gr.File(label="Download JSON report")
+
+        gr.Markdown("## Human Review")
+        reviewer_action = gr.Dropdown(
+            ["Pass", "Needs Edit Review", "Needs Legal Review", "Block Redesign"],
+            value="Needs Edit Review",
+            label="Reviewer action",
+        )
+        reviewer_note = gr.Textbox(label="Reviewer note", lines=3)
+        save_button = gr.Button("Save Review")
+        save_status = gr.Textbox(label="Review save status", interactive=False)
+
+        run_button.click(
+            run_scan,
+            inputs=[upload, top_k],
+            outputs=[results, overall_risk, report_file, report_state],
+        )
+        save_button.click(
+            save_review,
+            inputs=[report_state, reviewer_action, reviewer_note],
+            outputs=[save_status],
+        )
+
+    return demo, config
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Run local Gradio demo.")
+    parser.add_argument("--config", default="configs/dev.yaml", help="Path to YAML config.")
+    args = parser.parse_args()
+
+    demo, config = build_app(args.config)
+    demo.launch(
+        server_name=config["app"].get("gradio_host", "127.0.0.1"),
+        server_port=int(config["app"].get("gradio_port", 7860)),
+    )
+
+
+if __name__ == "__main__":
+    main()

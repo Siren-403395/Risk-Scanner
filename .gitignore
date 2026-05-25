@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.pytest_cache/
+artifacts/
+data/sample_subset/stars/
+data/sample_subset/anime/
+*.index
+*.npy
+*.onnx
+*.pt
+*.pth
+*.log
+.env
+.DS_Store
+

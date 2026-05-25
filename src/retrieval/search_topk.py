@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from src.common.config import load_config
+from src.common.logger import get_logger
+from src.common.schemas import SearchCandidate
+from src.fusion.risk_router import get_risk_level
+from src.fusion.score_fusion import fuse_scores
+from src.inference.embed_face import FaceEmbedder
+from src.inference.extract_style import ClipStyleExtractor
+
+
+LOGGER = get_logger(__name__)
+
+
+def _score_to_unit(score: float) -> float:
+    return max(0.0, min(1.0, float(score)))
+
+
+class SimilaritySearcher:
+    """Local Top-K searcher.
+
+    Celebrity-level aggregation uses the maximum image-level score per
+    celebrity. This is conservative for screening because one very similar
+    reference image is enough to route a case for review.
+    """
+
+    def __init__(self, config_path: str | Path = "configs/dev.yaml") -> None:
+        self.config = load_config(config_path)
+        self.paths = self.config["paths"]
+        self.models = self.config["models"]
+        self.risk = self.config["risk"]
+        self.retrieval = self.config["retrieval"]
+        self.last_failure_reason: str | None = None
+
+        self.face_embedder = FaceEmbedder(
+            model_name=self.models.get("face_model_name", "buffalo_l"),
+            provider=self.models.get("face_provider", "CPUExecutionProvider"),
+        )
+        self.clip_extractor = (
+            ClipStyleExtractor(
+                model_name=self.models.get("clip_model_name", "ViT-B-32"),
+                pretrained=self.models.get("clip_pretrained", "laion2b_s34b_b79k"),
+            )
+            if bool(self.models.get("enable_clip", True))
+            else None
+        )
+
+    @staticmethod
+    def _load_index(index_path: Path):
+        if not index_path.exists():
+            return None
+        try:
+            import faiss
+
+            return faiss.read_index(str(index_path))
+        except Exception as exc:
+            LOGGER.warning("Could not load FAISS index %s: %s", index_path, exc)
+            return None
+
+    @staticmethod
+    def _load_metadata(path: Path) -> pd.DataFrame:
+        if not path.exists():
+            return pd.DataFrame()
+        return pd.read_csv(path)
+
+    def _query_branch(
+        self,
+        embedding: np.ndarray | None,
+        index_name: str,
+        metadata_name: str,
+        top_k_images: int,
+    ) -> list[dict[str, Any]]:
+        if embedding is None:
+            return []
+
+        index_dir = Path(self.paths["index_dir"])
+        index = self._load_index(index_dir / index_name)
+        metadata = self._load_metadata(index_dir / metadata_name)
+        if index is None or metadata.empty:
+            return []
+
+        query = embedding.astype("float32").reshape(1, -1)
+        scores, indices = index.search(query, min(top_k_images, len(metadata)))
+        hits: list[dict[str, Any]] = []
+        for score, idx in zip(scores[0], indices[0]):
+            if idx < 0 or idx >= len(metadata):
+                continue
+            item = metadata.iloc[int(idx)].to_dict()
+            item["score"] = _score_to_unit(float(score))
+            hits.append(item)
+        return hits
+
+    def search(self, image_path: str | Path, top_k_celebrities: int = 5) -> list[SearchCandidate]:
+        self.last_failure_reason = None
+        image_path = Path(image_path)
+        top_k_images = int(self.retrieval.get("top_k_images", 20))
+
+        face_embedding = self.face_embedder.get_embedding(image_path)
+        face_hits = self._query_branch(face_embedding, "face.index", "face_metadata.csv", top_k_images)
+
+        clip_embedding = None
+        clip_hits: list[dict[str, Any]] = []
+        if self.clip_extractor is not None:
+            clip_embedding = self.clip_extractor.get_clip_embedding(image_path)
+            clip_hits = self._query_branch(clip_embedding, "clip.index", "clip_metadata.csv", top_k_images)
+
+        if not face_hits and not clip_hits:
+            reasons = [
+                self.face_embedder.last_error,
+                self.clip_extractor.last_error if self.clip_extractor is not None else None,
+                "No usable local indexes found or no embeddings could be extracted.",
+            ]
+            self.last_failure_reason = " | ".join(reason for reason in reasons if reason)
+            return []
+
+        grouped: dict[str, dict[str, Any]] = defaultdict(
+            lambda: {
+                "face_score": None,
+                "clip_score": None,
+                "matched_image_ids": set(),
+                "evidence_paths": set(),
+            }
+        )
+
+        for hit in face_hits:
+            celebrity = hit["celebrity_name"]
+            grouped[celebrity]["face_score"] = max(grouped[celebrity]["face_score"] or 0.0, hit["score"])
+            grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
+            grouped[celebrity]["evidence_paths"].add(hit["file_path"])
+
+        for hit in clip_hits:
+            celebrity = hit["celebrity_name"]
+            grouped[celebrity]["clip_score"] = max(grouped[celebrity]["clip_score"] or 0.0, hit["score"])
+            grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
+            grouped[celebrity]["evidence_paths"].add(hit["file_path"])
+
+        candidates: list[SearchCandidate] = []
+        for celebrity, values in grouped.items():
+            final_score = fuse_scores(
+                values["face_score"],
+                values["clip_score"],
+                face_weight=float(self.risk.get("face_weight", 0.7)),
+                clip_weight=float(self.risk.get("clip_weight", 0.3)),
+            )
+            candidates.append(
+                SearchCandidate(
+                    celebrity_name=celebrity,
+                    face_score=values["face_score"],
+                    clip_score=values["clip_score"],
+                    final_score=final_score,
+                    risk_level=get_risk_level(final_score, self.risk),
+                    matched_image_ids=sorted(values["matched_image_ids"]),
+                    evidence_paths=sorted(values["evidence_paths"]),
+                )
+            )
+
+        candidates.sort(key=lambda item: item.final_score, reverse=True)
+        return candidates[:top_k_celebrities]
+
