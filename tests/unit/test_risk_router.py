@@ -15,3 +15,16 @@ def test_medium_risk():
 def test_high_risk():
     assert get_risk_level(0.7, THRESHOLDS) == "High"
 
+
+def test_clip_only_does_not_route_high():
+    assert (
+        get_risk_level(
+            0.8,
+            THRESHOLDS,
+            face_score=None,
+            clip_score=0.9,
+            clip_face_score=0.9,
+            branch_hit_count=2,
+        )
+        == "Medium"
+    )

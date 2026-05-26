@@ -130,8 +130,36 @@ The command builds:
 - `artifacts/embeddings/star_manifest.csv`
 - `artifacts/indexes/face.index`
 - `artifacts/indexes/clip.index` when CLIP is enabled and available
+- `artifacts/indexes/clip_face.index` when CLIP and face crops are available
 - `artifacts/indexes/*_metadata.csv`
 - `artifacts/indexes/failed_images.csv`
+
+For cross-domain anime/AI character testing, the MVP uses three retrieval branches:
+
+- `face_score`: InsightFace face embedding score.
+- `clip_score`: full-image CLIP visual/style score.
+- `clip_face_score`: CLIP score on detected/aligned face crops.
+
+The final score is fused by `style_bucket`:
+
+- `real_photo`
+- `semi_real_ai`
+- `anime_3d`
+- `anime_2d`
+
+These scores are model similarity signals, not percentages or legal conclusions.
+
+To batch-evaluate anime/AI query images:
+
+```powershell
+python scripts/evaluate_anime_queries.py --config configs/dev.yaml --anime-dir data/sample_subset/anime --top-k 5 --style-bucket anime_3d
+```
+
+The output is:
+
+```text
+artifacts/reports/anime_query_results.csv
+```
 
 ## Run Gradio Demo
 

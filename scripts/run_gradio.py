@@ -29,8 +29,10 @@ def _candidate_rows(candidates):
                 "celebrity_name": candidate.celebrity_name,
                 "face_score": candidate.face_score,
                 "clip_score": candidate.clip_score,
+                "clip_face_score": candidate.clip_face_score,
                 "final_score": candidate.final_score,
                 "risk_level": candidate.risk_level,
+                "branch_hit_count": candidate.branch_hit_count,
                 "recommended_action": get_recommended_action(candidate.risk_level),
             }
         )
@@ -40,8 +42,10 @@ def _candidate_rows(candidates):
             "celebrity_name",
             "face_score",
             "clip_score",
+            "clip_face_score",
             "final_score",
             "risk_level",
+            "branch_hit_count",
             "recommended_action",
         ],
     )
@@ -57,16 +61,27 @@ def build_app(config_path: str):
     uploads_dir.mkdir(parents=True, exist_ok=True)
     reports_dir.mkdir(parents=True, exist_ok=True)
 
-    def run_scan(image_path: str | None, top_k: int):
+    def run_scan(image_path: str | None, top_k: int, style_bucket: str):
         if not image_path:
-            empty = pd.DataFrame(columns=["celebrity_name", "face_score", "clip_score", "final_score", "risk_level", "recommended_action"])
-            return empty, "No image uploaded", None, None
+            empty = pd.DataFrame(
+                columns=[
+                    "celebrity_name",
+                    "face_score",
+                    "clip_score",
+                    "clip_face_score",
+                    "final_score",
+                    "risk_level",
+                    "branch_hit_count",
+                    "recommended_action",
+                ]
+            )
+            return empty, "No image uploaded", None, None, None, "", None
 
         source = Path(image_path)
         uploaded_path = uploads_dir / f"{source.stem}_{sha256_file(source)[:12]}{source.suffix or '.png'}"
         shutil.copy2(source, uploaded_path)
 
-        candidates = searcher.search(uploaded_path, top_k_celebrities=int(top_k))
+        candidates = searcher.search(uploaded_path, top_k_celebrities=int(top_k), style_bucket=style_bucket)
         report = create_report(
             uploaded_path,
             candidates,
@@ -77,7 +92,10 @@ def build_app(config_path: str):
         overall = report["risk_level"]
         if report.get("failure_reason"):
             overall = f"{overall} (scan incomplete: {report['failure_reason']})"
-        return _candidate_rows(candidates), overall, report_path, report
+        top1_path = candidates[0].evidence_paths[0] if candidates and candidates[0].evidence_paths else ""
+        top1_preview = top1_path if top1_path and Path(top1_path).exists() else None
+        query_face_crop = searcher.last_query_face_crop_path if searcher.last_query_face_crop_path else None
+        return _candidate_rows(candidates), overall, report_path, report, query_face_crop, top1_path, top1_preview
 
     def save_review(report: dict | None, reviewer_action: str, reviewer_note: str):
         if not report:
@@ -104,10 +122,20 @@ def build_app(config_path: str):
             upload = gr.Image(label="Upload AI anime/3D character image", type="filepath")
             with gr.Column():
                 top_k = gr.Slider(1, 10, value=int(config["retrieval"].get("top_k_celebrities", 5)), step=1, label="Top-K celebrities")
+                style_bucket = gr.Dropdown(
+                    ["real_photo", "semi_real_ai", "anime_3d", "anime_2d"],
+                    value="anime_3d",
+                    label="Style bucket",
+                )
                 run_button = gr.Button("Run Similarity Scan", variant="primary")
 
+        gr.Markdown("Score is a model similarity signal, not a percentage or legal conclusion.")
         results = gr.Dataframe(label="Top-K candidates", interactive=False)
         overall_risk = gr.Textbox(label="Overall risk level", interactive=False)
+        with gr.Row():
+            query_face_crop = gr.Image(label="Detected query face crop", type="filepath")
+            top1_reference_preview = gr.Image(label="Top-1 matched reference preview", type="filepath")
+        top1_reference_path = gr.Textbox(label="Top-1 matched reference image path", interactive=False)
         report_file = gr.File(label="Download JSON report")
 
         gr.Markdown("## Human Review")
@@ -122,8 +150,16 @@ def build_app(config_path: str):
 
         run_button.click(
             run_scan,
-            inputs=[upload, top_k],
-            outputs=[results, overall_risk, report_file, report_state],
+            inputs=[upload, top_k, style_bucket],
+            outputs=[
+                results,
+                overall_risk,
+                report_file,
+                report_state,
+                query_face_crop,
+                top1_reference_path,
+                top1_reference_preview,
+            ],
         )
         save_button.click(
             save_review,

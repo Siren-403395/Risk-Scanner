@@ -1,6 +1,6 @@
 import pytest
 
-from src.fusion.score_fusion import fuse_scores
+from src.fusion.score_fusion import fuse_cross_domain_scores, fuse_scores
 
 
 def test_face_clip_fusion():
@@ -18,3 +18,9 @@ def test_face_none_returns_clip():
 def test_output_range():
     assert fuse_scores(2.0, 2.0) == 1.0
     assert fuse_scores(-1.0, -1.0) == 0.0
+
+
+def test_cross_domain_fusion_renormalizes_missing_scores():
+    assert fuse_cross_domain_scores(None, 0.9, 0.5, "anime_2d") == pytest.approx(
+        ((0.5 * 0.45) + (0.9 * 0.35)) / (0.45 + 0.35)
+    )

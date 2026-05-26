@@ -11,7 +11,8 @@ from src.common.config import load_config
 from src.common.logger import get_logger
 from src.common.schemas import SearchCandidate
 from src.fusion.risk_router import get_risk_level
-from src.fusion.score_fusion import fuse_scores
+from src.fusion.score_fusion import fuse_cross_domain_scores
+from src.inference.detect_align import FaceDetector
 from src.inference.embed_face import FaceEmbedder
 from src.inference.extract_style import ClipStyleExtractor
 
@@ -38,7 +39,13 @@ class SimilaritySearcher:
         self.risk = self.config["risk"]
         self.retrieval = self.config["retrieval"]
         self.last_failure_reason: str | None = None
+        self.last_query_face_crop_path: str | None = None
+        self.last_query_face_detected: bool = False
 
+        self.face_detector = FaceDetector(
+            model_name=self.models.get("face_model_name", "buffalo_l"),
+            provider=self.models.get("face_provider", "CPUExecutionProvider"),
+        )
         self.face_embedder = FaceEmbedder(
             model_name=self.models.get("face_model_name", "buffalo_l"),
             provider=self.models.get("face_provider", "CPUExecutionProvider"),
@@ -97,24 +104,46 @@ class SimilaritySearcher:
             hits.append(item)
         return hits
 
-    def search(self, image_path: str | Path, top_k_celebrities: int = 5) -> list[SearchCandidate]:
+    def search(
+        self,
+        image_path: str | Path,
+        top_k_celebrities: int = 5,
+        style_bucket: str = "anime_3d",
+    ) -> list[SearchCandidate]:
         self.last_failure_reason = None
+        self.last_query_face_crop_path = None
+        self.last_query_face_detected = False
         image_path = Path(image_path)
         top_k_images = int(self.retrieval.get("top_k_images", 20))
+
+        detection = self.face_detector.detect_and_align(image_path, self.paths["aligned_faces_dir"])
+        self.last_query_face_detected = detection.detected
+        self.last_query_face_crop_path = detection.aligned_face_path
 
         face_embedding = self.face_embedder.get_embedding(image_path)
         face_hits = self._query_branch(face_embedding, "face.index", "face_metadata.csv", top_k_images)
 
         clip_embedding = None
+        clip_face_embedding = None
         clip_hits: list[dict[str, Any]] = []
+        clip_face_hits: list[dict[str, Any]] = []
         if self.clip_extractor is not None:
             clip_embedding = self.clip_extractor.get_clip_embedding(image_path)
             clip_hits = self._query_branch(clip_embedding, "clip.index", "clip_metadata.csv", top_k_images)
+            if detection.aligned_face_path:
+                clip_face_embedding = self.clip_extractor.get_clip_embedding(detection.aligned_face_path)
+                clip_face_hits = self._query_branch(
+                    clip_face_embedding,
+                    "clip_face.index",
+                    "clip_face_metadata.csv",
+                    top_k_images,
+                )
 
-        if not face_hits and not clip_hits:
+        if not face_hits and not clip_hits and not clip_face_hits:
             reasons = [
                 self.face_embedder.last_error,
                 self.clip_extractor.last_error if self.clip_extractor is not None else None,
+                detection.failure_reason,
                 "No usable local indexes found or no embeddings could be extracted.",
             ]
             self.last_failure_reason = " | ".join(reason for reason in reasons if reason)
@@ -124,6 +153,10 @@ class SimilaritySearcher:
             lambda: {
                 "face_score": None,
                 "clip_score": None,
+                "clip_face_score": None,
+                "appeared_in_face_topk": False,
+                "appeared_in_clip_topk": False,
+                "appeared_in_clip_face_topk": False,
                 "matched_image_ids": set(),
                 "evidence_paths": set(),
             }
@@ -132,35 +165,60 @@ class SimilaritySearcher:
         for hit in face_hits:
             celebrity = hit["celebrity_name"]
             grouped[celebrity]["face_score"] = max(grouped[celebrity]["face_score"] or 0.0, hit["score"])
+            grouped[celebrity]["appeared_in_face_topk"] = True
             grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
             grouped[celebrity]["evidence_paths"].add(hit["file_path"])
 
         for hit in clip_hits:
             celebrity = hit["celebrity_name"]
             grouped[celebrity]["clip_score"] = max(grouped[celebrity]["clip_score"] or 0.0, hit["score"])
+            grouped[celebrity]["appeared_in_clip_topk"] = True
+            grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
+            grouped[celebrity]["evidence_paths"].add(hit["file_path"])
+
+        for hit in clip_face_hits:
+            celebrity = hit["celebrity_name"]
+            grouped[celebrity]["clip_face_score"] = max(grouped[celebrity]["clip_face_score"] or 0.0, hit["score"])
+            grouped[celebrity]["appeared_in_clip_face_topk"] = True
             grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
             grouped[celebrity]["evidence_paths"].add(hit["file_path"])
 
         candidates: list[SearchCandidate] = []
         for celebrity, values in grouped.items():
-            final_score = fuse_scores(
+            branch_hit_count = sum(
+                1
+                for key in ["appeared_in_face_topk", "appeared_in_clip_topk", "appeared_in_clip_face_topk"]
+                if values[key]
+            )
+            final_score = fuse_cross_domain_scores(
                 values["face_score"],
                 values["clip_score"],
-                face_weight=float(self.risk.get("face_weight", 0.7)),
-                clip_weight=float(self.risk.get("clip_weight", 0.3)),
+                values["clip_face_score"],
+                style_bucket=style_bucket,
             )
             candidates.append(
                 SearchCandidate(
                     celebrity_name=celebrity,
                     face_score=values["face_score"],
                     clip_score=values["clip_score"],
+                    clip_face_score=values["clip_face_score"],
                     final_score=final_score,
-                    risk_level=get_risk_level(final_score, self.risk),
+                    risk_level=get_risk_level(
+                        final_score,
+                        self.risk,
+                        face_score=values["face_score"],
+                        clip_score=values["clip_score"],
+                        clip_face_score=values["clip_face_score"],
+                        branch_hit_count=branch_hit_count,
+                    ),
                     matched_image_ids=sorted(values["matched_image_ids"]),
                     evidence_paths=sorted(values["evidence_paths"]),
+                    appeared_in_face_topk=values["appeared_in_face_topk"],
+                    appeared_in_clip_topk=values["appeared_in_clip_topk"],
+                    appeared_in_clip_face_topk=values["appeared_in_clip_face_topk"],
+                    branch_hit_count=branch_hit_count,
                 )
             )
 
         candidates.sort(key=lambda item: item.final_score, reverse=True)
         return candidates[:top_k_celebrities]
-

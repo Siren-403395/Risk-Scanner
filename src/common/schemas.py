@@ -33,7 +33,7 @@ class FaceDetectionResult(BaseModel):
 class EmbeddingRecord(BaseModel):
     image_id: str
     celebrity_name: str | None = None
-    embedding_type: Literal["face", "clip"]
+    embedding_type: Literal["face", "clip", "clip_face"]
     embedding_path: str | None = None
     vector_dim: int
     model_name: str
@@ -45,10 +45,15 @@ class SearchCandidate(BaseModel):
     celebrity_name: str
     face_score: float | None = None
     clip_score: float | None = None
+    clip_face_score: float | None = None
     final_score: float
     risk_level: str
     matched_image_ids: list[str] = Field(default_factory=list)
     evidence_paths: list[str] = Field(default_factory=list)
+    appeared_in_face_topk: bool = False
+    appeared_in_clip_topk: bool = False
+    appeared_in_clip_face_topk: bool = False
+    branch_hit_count: int = 0
 
 
 class RiskReport(BaseModel):
@@ -78,4 +83,3 @@ class ReviewAction(BaseModel):
     final_score: float
     risk_level: str
     top1_candidate: str | None = None
-

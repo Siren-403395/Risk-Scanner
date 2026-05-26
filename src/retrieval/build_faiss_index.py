@@ -14,6 +14,7 @@ except Exception:
 
 from src.common.config import load_config
 from src.common.logger import get_logger
+from src.inference.detect_align import FaceDetector
 from src.inference.embed_face import FaceEmbedder
 from src.inference.extract_style import ClipStyleExtractor
 
@@ -23,6 +24,7 @@ METADATA_COLUMNS = [
     "image_id",
     "celebrity_name",
     "file_path",
+    "aligned_face_path",
     "sha256",
     "embedding_type",
     "model_name",
@@ -64,6 +66,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     failed_path = index_dir / "failed_images.csv"
     face_metadata_path = index_dir / "face_metadata.csv"
     clip_metadata_path = index_dir / "clip_metadata.csv"
+    clip_face_metadata_path = index_dir / "clip_face_metadata.csv"
 
     index_dir.mkdir(parents=True, exist_ok=True)
     embeddings_dir.mkdir(parents=True, exist_ok=True)
@@ -77,15 +80,21 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     if manifest.empty:
         _empty_metadata(face_metadata_path)
         _empty_metadata(clip_metadata_path)
+        _empty_metadata(clip_face_metadata_path)
         pd.DataFrame(columns=FAILED_COLUMNS).to_csv(failed_path, index=False)
         LOGGER.warning("Manifest is empty; no indexes were built.")
         return {
             "total_images": 0,
             "indexed_face_images": 0,
             "indexed_clip_images": 0,
+            "indexed_clip_face_images": 0,
             "failed_images": 0,
         }
 
+    face_detector = FaceDetector(
+        model_name=models.get("face_model_name", "buffalo_l"),
+        provider=models.get("face_provider", "CPUExecutionProvider"),
+    )
     face_embedder = FaceEmbedder(
         model_name=models.get("face_model_name", "buffalo_l"),
         provider=models.get("face_provider", "CPUExecutionProvider"),
@@ -102,12 +111,16 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
 
     face_vectors: list[np.ndarray] = []
     clip_vectors: list[np.ndarray] = []
+    clip_face_vectors: list[np.ndarray] = []
     face_rows: list[dict[str, Any]] = []
     clip_rows: list[dict[str, Any]] = []
+    clip_face_rows: list[dict[str, Any]] = []
     failed_rows: list[dict[str, str]] = []
 
     for row in tqdm(manifest.to_dict("records"), desc="Indexing celebrity images"):
         image_path = Path(row["file_path"])
+        detection = face_detector.detect_and_align(image_path, paths["aligned_faces_dir"])
+        aligned_face_path = detection.aligned_face_path if detection.detected else ""
         face_embedding = face_embedder.get_embedding(image_path)
         if face_embedding is None:
             failed_rows.append(
@@ -115,7 +128,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
                     "image_id": row["image_id"],
                     "celebrity_name": row["celebrity_name"],
                     "file_path": str(image_path),
-                    "failure_reason": face_embedder.last_error or "Face embedding unavailable",
+                    "failure_reason": face_embedder.last_error or detection.failure_reason or "Face embedding unavailable",
                 }
             )
         else:
@@ -127,6 +140,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
                     "image_id": row["image_id"],
                     "celebrity_name": row["celebrity_name"],
                     "file_path": row["file_path"],
+                    "aligned_face_path": aligned_face_path,
                     "sha256": row["sha256"],
                     "embedding_type": "face",
                     "model_name": face_embedder.model_name,
@@ -145,6 +159,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
                         "image_id": row["image_id"],
                         "celebrity_name": row["celebrity_name"],
                         "file_path": row["file_path"],
+                        "aligned_face_path": aligned_face_path,
                         "sha256": row["sha256"],
                         "embedding_type": "clip",
                         "model_name": clip_extractor.model_name,
@@ -152,9 +167,30 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
                     }
                 )
 
+            if aligned_face_path:
+                clip_face_embedding = clip_extractor.get_clip_embedding(aligned_face_path)
+                if clip_face_embedding is not None:
+                    embedding_path = embeddings_dir / f"{row['image_id']}_clip_face.npy"
+                    np.save(embedding_path, clip_face_embedding)
+                    clip_face_vectors.append(clip_face_embedding)
+                    clip_face_rows.append(
+                        {
+                            "image_id": row["image_id"],
+                            "celebrity_name": row["celebrity_name"],
+                            "file_path": row["file_path"],
+                            "aligned_face_path": aligned_face_path,
+                            "sha256": row["sha256"],
+                            "embedding_type": "clip_face",
+                            "model_name": clip_extractor.model_name,
+                            "model_version": clip_extractor.model_version,
+                        }
+                    )
+
     _write_index(face_vectors, index_dir / "face.index")
     if clip_vectors:
         _write_index(clip_vectors, index_dir / "clip.index")
+    if clip_face_vectors:
+        _write_index(clip_face_vectors, index_dir / "clip_face.index")
 
     if face_rows:
         pd.DataFrame(face_rows, columns=METADATA_COLUMNS).to_csv(face_metadata_path, index=False)
@@ -166,12 +202,18 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     else:
         _empty_metadata(clip_metadata_path)
 
+    if clip_face_rows:
+        pd.DataFrame(clip_face_rows, columns=METADATA_COLUMNS).to_csv(clip_face_metadata_path, index=False)
+    else:
+        _empty_metadata(clip_face_metadata_path)
+
     pd.DataFrame(failed_rows, columns=FAILED_COLUMNS).to_csv(failed_path, index=False)
 
     stats = {
         "total_images": int(len(manifest)),
         "indexed_face_images": int(len(face_rows)),
         "indexed_clip_images": int(len(clip_rows)),
+        "indexed_clip_face_images": int(len(clip_face_rows)),
         "failed_images": int(len(failed_rows)),
     }
     LOGGER.info("Index build stats: %s", stats)
