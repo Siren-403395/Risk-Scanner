@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from pathlib import Path
 
@@ -15,10 +14,32 @@ if str(ROOT) not in sys.path:
 from src.audit.audit_log import append_review_log
 from src.common.config import load_config
 from src.common.hashing import sha256_file
+from src.common.safe_paths import safe_copy_image
 from src.common.schemas import ReviewAction
 from src.evidence.build_evidence_pack import TOOL_WARNING, create_report, save_report
 from src.fusion.risk_router import get_recommended_action
 from src.retrieval.search_topk import SimilaritySearcher
+
+
+CANDIDATE_TABLE_COLUMNS = [
+    "celebrity_name",
+    "face_score",
+    "clip_score",
+    "clip_face_score",
+    "geo_attr_score",
+    "geo_quality",
+    "geo_branch_hit",
+    "final_score",
+    "risk_level",
+    "branch_hit_count",
+    "top1_top2_margin",
+    "recommended_action",
+]
+GEO_HELP_TEXT = (
+    "geo_attr_score is an experimental geometric similarity signal based on normalized facial proportions. "
+    "It is shown for review assistance only and does not independently determine final_score, risk_level, "
+    "or any legal conclusion."
+)
 
 
 def _candidate_rows(candidates):
@@ -30,6 +51,9 @@ def _candidate_rows(candidates):
                 "face_score": candidate.face_score,
                 "clip_score": candidate.clip_score,
                 "clip_face_score": candidate.clip_face_score,
+                "geo_attr_score": candidate.geo_attr_score,
+                "geo_quality": candidate.geo_quality,
+                "geo_branch_hit": candidate.geo_branch_hit,
                 "final_score": candidate.final_score,
                 "risk_level": candidate.risk_level,
                 "branch_hit_count": candidate.branch_hit_count,
@@ -37,20 +61,7 @@ def _candidate_rows(candidates):
                 "recommended_action": get_recommended_action(candidate.risk_level),
             }
         )
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "celebrity_name",
-            "face_score",
-            "clip_score",
-            "clip_face_score",
-            "final_score",
-            "risk_level",
-            "branch_hit_count",
-            "top1_top2_margin",
-            "recommended_action",
-        ],
-    )
+    return pd.DataFrame(rows, columns=CANDIDATE_TABLE_COLUMNS)
 
 
 def build_app(config_path: str):
@@ -65,24 +76,19 @@ def build_app(config_path: str):
 
     def run_scan(image_path: str | None, top_k: int, style_bucket: str):
         if not image_path:
-            empty = pd.DataFrame(
-                columns=[
-                    "celebrity_name",
-                    "face_score",
-                    "clip_score",
-                    "clip_face_score",
-                    "final_score",
-                    "risk_level",
-                    "branch_hit_count",
-                    "top1_top2_margin",
-                    "recommended_action",
-                ]
-            )
+            empty = pd.DataFrame(columns=CANDIDATE_TABLE_COLUMNS)
             return empty, "No image uploaded", "", None, None, None, "", None
 
         source = Path(image_path)
-        uploaded_path = uploads_dir / f"{source.stem}_{sha256_file(source)[:12]}{source.suffix or '.png'}"
-        shutil.copy2(source, uploaded_path)
+        try:
+            uploaded_path, upload_metadata = safe_copy_image(
+                source,
+                uploads_dir,
+                prefix=f"query_{sha256_file(source)[:12]}",
+            )
+        except ValueError as exc:
+            empty = pd.DataFrame(columns=CANDIDATE_TABLE_COLUMNS)
+            return empty, f"Unsupported image upload: {exc}", "", None, None, None, "", None
 
         candidates = searcher.search(uploaded_path, top_k_celebrities=int(top_k), style_bucket=style_bucket)
         report = create_report(
@@ -91,6 +97,7 @@ def build_app(config_path: str):
             config,
             failure_reason=searcher.last_failure_reason if not candidates else None,
             style_bucket=style_bucket,
+            upload_metadata=upload_metadata,
         )
         report_path = save_report(report, reports_dir)
         overall = report["risk_level"]
@@ -137,6 +144,7 @@ def build_app(config_path: str):
                 run_button = gr.Button("Run Similarity Scan", variant="primary")
 
         gr.Markdown("Score is a model similarity signal, not a percentage or legal conclusion.")
+        gr.Markdown(GEO_HELP_TEXT)
         results = gr.Dataframe(label="Top-K candidates", interactive=False)
         overall_risk = gr.Textbox(label="Overall risk level", interactive=False)
         manual_review_message = gr.Textbox(label="Manual review note", interactive=False)

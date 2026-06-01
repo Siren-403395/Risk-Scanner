@@ -51,6 +51,7 @@ def create_report(
     config: dict[str, Any],
     failure_reason: str | None = None,
     style_bucket: str | None = None,
+    upload_metadata: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     uploaded_path = Path(uploaded_image_path)
     top_k_results = [_as_dict(candidate) for candidate in candidates]
@@ -60,6 +61,7 @@ def create_report(
         "report_id": f"report_{uuid.uuid4()}",
         "uploaded_image_path": str(uploaded_path),
         "uploaded_image_sha256": sha256_file(uploaded_path) if uploaded_path.exists() else "",
+        "upload_metadata": upload_metadata or {},
         "created_at": utc_now_iso(),
         "top_k_results": top_k_results,
         "risk_level": _overall_risk(candidates, failure_reason),

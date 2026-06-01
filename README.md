@@ -214,6 +214,46 @@ Allowed `human_similarity_level` values:
 
 Current results are a cross-domain MVP baseline only and do not represent a legal conclusion.
 
+## 准备公司真实样本 real_sample
+
+Place company-provided real output samples under:
+
+```text
+data/sample_subset/anime/real_sample/
+```
+
+These files may have Chinese names, WeChat names, spaces, or special characters. Before evaluation, copy them to ASCII-safe filenames:
+
+```powershell
+.venv\Scripts\python.exe scripts\prepare_real_sample_dataset.py --input-dir data\sample_subset\anime\real_sample --output-dir data\sample_subset\anime\real_sample_safe
+```
+
+Then evaluate the safe directory:
+
+```powershell
+.venv\Scripts\python.exe scripts\evaluate_anime_queries.py --config configs\dev.yaml --anime-dir data\sample_subset\anime\real_sample_safe --top-k 5 --style-bucket semi_real_ai
+```
+
+Save the evaluation output if needed:
+
+```powershell
+Copy-Item artifacts\reports\anime_query_results.csv artifacts\reports\real_sample_v03_results.csv
+```
+
+Fill manual opinions in:
+
+```text
+data/sample_subset/anime_manual_opinions_real_sample.csv
+```
+
+Then generate structured labels:
+
+```powershell
+.venv\Scripts\python.exe scripts\fill_anime_labels_from_opinions.py --opinions data\sample_subset\anime_manual_opinions_real_sample.csv --labels data\sample_subset\anime_labels_real_sample.csv --overwrite
+```
+
+`real_sample/` and `real_sample_safe/` are company real samples and should not be committed to GitHub. System outputs are similarity risk screening signals only and do not constitute legal conclusions.
+
 ## 根据人工意见填充 anime_labels.csv
 
 Use this helper when you have written manual opinions for anime/AI query images and want to turn them into structured evaluation labels.

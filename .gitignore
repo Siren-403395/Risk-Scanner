@@ -4,6 +4,8 @@ __pycache__/
 artifacts/
 data/sample_subset/stars/
 data/sample_subset/anime/
+data/sample_subset/anime_manual_opinions_real_sample.csv
+data/sample_subset/anime_labels_real_sample.csv
 *.index
 *.npy
 *.onnx
@@ -12,4 +14,3 @@ data/sample_subset/anime/
 *.log
 .env
 .DS_Store
-
