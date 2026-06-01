@@ -46,6 +46,9 @@ class SearchCandidate(BaseModel):
     face_score: float | None = None
     clip_score: float | None = None
     clip_face_score: float | None = None
+    geo_attr_score: float | None = None
+    geo_quality: str | None = None
+    geo_branch_hit: bool = False
     final_score: float
     risk_level: str
     matched_image_ids: list[str] = Field(default_factory=list)

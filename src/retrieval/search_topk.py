@@ -14,6 +14,7 @@ from src.fusion.risk_router import get_cross_domain_risk_level, get_cross_domain
 from src.fusion.score_fusion import fuse_cross_domain_scores
 from src.inference.detect_align import FaceDetector
 from src.inference.embed_face import FaceEmbedder
+from src.inference.extract_geometry import extract_geo_features_from_landmarks, geo_feature_dict_to_vector
 from src.inference.extract_style import ClipStyleExtractor
 
 
@@ -22,6 +23,16 @@ LOGGER = get_logger(__name__)
 
 def _score_to_unit(score: float) -> float:
     return max(0.0, min(1.0, float(score)))
+
+
+def _prepare_geo_query_vector(vector: np.ndarray | None) -> np.ndarray | None:
+    if vector is None:
+        return None
+    prepared = np.nan_to_num(np.asarray(vector, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    norm = np.linalg.norm(prepared)
+    if not np.isfinite(norm) or norm <= 0:
+        return None
+    return prepared / norm
 
 
 class SimilaritySearcher:
@@ -41,6 +52,11 @@ class SimilaritySearcher:
         self.last_failure_reason: str | None = None
         self.last_query_face_crop_path: str | None = None
         self.last_query_face_detected: bool = False
+        self.last_query_geo_quality: str | None = None
+
+        index_dir = Path(self.paths["index_dir"])
+        self.geo_index = self._load_index(index_dir / "geo.index")
+        self.geo_metadata = self._load_metadata(index_dir / "geo_metadata.csv")
 
         self.face_detector = FaceDetector(
             model_name=self.models.get("face_model_name", "buffalo_l"),
@@ -77,20 +93,14 @@ class SimilaritySearcher:
             return pd.DataFrame()
         return pd.read_csv(path)
 
-    def _query_branch(
-        self,
+    @staticmethod
+    def _query_loaded_branch(
         embedding: np.ndarray | None,
-        index_name: str,
-        metadata_name: str,
+        index: Any,
+        metadata: pd.DataFrame,
         top_k_images: int,
     ) -> list[dict[str, Any]]:
-        if embedding is None:
-            return []
-
-        index_dir = Path(self.paths["index_dir"])
-        index = self._load_index(index_dir / index_name)
-        metadata = self._load_metadata(index_dir / metadata_name)
-        if index is None or metadata.empty:
+        if embedding is None or index is None or metadata.empty:
             return []
 
         query = embedding.astype("float32").reshape(1, -1)
@@ -104,6 +114,21 @@ class SimilaritySearcher:
             hits.append(item)
         return hits
 
+    def _query_branch(
+        self,
+        embedding: np.ndarray | None,
+        index_name: str,
+        metadata_name: str,
+        top_k_images: int,
+    ) -> list[dict[str, Any]]:
+        if embedding is None:
+            return []
+
+        index_dir = Path(self.paths["index_dir"])
+        index = self._load_index(index_dir / index_name)
+        metadata = self._load_metadata(index_dir / metadata_name)
+        return self._query_loaded_branch(embedding, index, metadata, top_k_images)
+
     def search(
         self,
         image_path: str | Path,
@@ -113,12 +138,20 @@ class SimilaritySearcher:
         self.last_failure_reason = None
         self.last_query_face_crop_path = None
         self.last_query_face_detected = False
+        self.last_query_geo_quality = None
         image_path = Path(image_path)
         top_k_images = int(self.retrieval.get("top_k_images", 20))
 
         detection = self.face_detector.detect_and_align(image_path, self.paths["aligned_faces_dir"])
         self.last_query_face_detected = detection.detected
         self.last_query_face_crop_path = detection.aligned_face_path
+
+        geo_features = extract_geo_features_from_landmarks(detection.landmarks)
+        self.last_query_geo_quality = str(geo_features.get("geo_quality") or "unavailable")
+        geo_embedding = _prepare_geo_query_vector(geo_feature_dict_to_vector(geo_features))
+        if geo_embedding is None and self.last_query_geo_quality != "failed":
+            self.last_query_geo_quality = "unavailable"
+        geo_hits = self._query_loaded_branch(geo_embedding, self.geo_index, self.geo_metadata, top_k_images)
 
         face_embedding = self.face_embedder.get_embedding(image_path)
         face_hits = self._query_branch(face_embedding, "face.index", "face_metadata.csv", top_k_images)
@@ -154,6 +187,9 @@ class SimilaritySearcher:
                 "face_score": None,
                 "clip_score": None,
                 "clip_face_score": None,
+                "geo_attr_score": None,
+                "geo_quality": self.last_query_geo_quality or "unavailable",
+                "geo_branch_hit": False,
                 "appeared_in_face_topk": False,
                 "appeared_in_clip_topk": False,
                 "appeared_in_clip_full_topk": False,
@@ -185,6 +221,13 @@ class SimilaritySearcher:
             grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
             grouped[celebrity]["evidence_paths"].add(hit["file_path"])
 
+        for hit in geo_hits:
+            celebrity = hit["celebrity_name"]
+            if celebrity not in grouped:
+                continue
+            grouped[celebrity]["geo_attr_score"] = max(grouped[celebrity]["geo_attr_score"] or 0.0, hit["score"])
+            grouped[celebrity]["geo_branch_hit"] = True
+
         candidates: list[SearchCandidate] = []
         for celebrity, values in grouped.items():
             branch_hit_count = sum(
@@ -204,6 +247,9 @@ class SimilaritySearcher:
                     face_score=values["face_score"],
                     clip_score=values["clip_score"],
                     clip_face_score=values["clip_face_score"],
+                    geo_attr_score=values["geo_attr_score"],
+                    geo_quality=values["geo_quality"],
+                    geo_branch_hit=values["geo_branch_hit"],
                     final_score=final_score,
                     risk_level="Low",
                     matched_image_ids=sorted(values["matched_image_ids"]),
