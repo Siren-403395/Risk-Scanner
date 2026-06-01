@@ -10,7 +10,7 @@ import pandas as pd
 from src.common.config import load_config
 from src.common.logger import get_logger
 from src.common.schemas import SearchCandidate
-from src.fusion.risk_router import get_risk_level
+from src.fusion.risk_router import get_cross_domain_risk_level, get_cross_domain_unable_reason
 from src.fusion.score_fusion import fuse_cross_domain_scores
 from src.inference.detect_align import FaceDetector
 from src.inference.embed_face import FaceEmbedder
@@ -156,6 +156,7 @@ class SimilaritySearcher:
                 "clip_face_score": None,
                 "appeared_in_face_topk": False,
                 "appeared_in_clip_topk": False,
+                "appeared_in_clip_full_topk": False,
                 "appeared_in_clip_face_topk": False,
                 "matched_image_ids": set(),
                 "evidence_paths": set(),
@@ -173,6 +174,7 @@ class SimilaritySearcher:
             celebrity = hit["celebrity_name"]
             grouped[celebrity]["clip_score"] = max(grouped[celebrity]["clip_score"] or 0.0, hit["score"])
             grouped[celebrity]["appeared_in_clip_topk"] = True
+            grouped[celebrity]["appeared_in_clip_full_topk"] = True
             grouped[celebrity]["matched_image_ids"].add(hit["image_id"])
             grouped[celebrity]["evidence_paths"].add(hit["file_path"])
 
@@ -192,8 +194,8 @@ class SimilaritySearcher:
             )
             final_score = fuse_cross_domain_scores(
                 values["face_score"],
-                values["clip_score"],
                 values["clip_face_score"],
+                values["clip_score"],
                 style_bucket=style_bucket,
             )
             candidates.append(
@@ -203,22 +205,39 @@ class SimilaritySearcher:
                     clip_score=values["clip_score"],
                     clip_face_score=values["clip_face_score"],
                     final_score=final_score,
-                    risk_level=get_risk_level(
-                        final_score,
-                        self.risk,
-                        face_score=values["face_score"],
-                        clip_score=values["clip_score"],
-                        clip_face_score=values["clip_face_score"],
-                        branch_hit_count=branch_hit_count,
-                    ),
+                    risk_level="Low",
                     matched_image_ids=sorted(values["matched_image_ids"]),
                     evidence_paths=sorted(values["evidence_paths"]),
                     appeared_in_face_topk=values["appeared_in_face_topk"],
                     appeared_in_clip_topk=values["appeared_in_clip_topk"],
+                    appeared_in_clip_full_topk=values["appeared_in_clip_full_topk"],
                     appeared_in_clip_face_topk=values["appeared_in_clip_face_topk"],
                     branch_hit_count=branch_hit_count,
                 )
             )
 
         candidates.sort(key=lambda item: item.final_score, reverse=True)
+        margin = None
+        if len(candidates) >= 2:
+            margin = max(0.0, candidates[0].final_score - candidates[1].final_score)
+
+        for candidate in candidates:
+            unable_reason = get_cross_domain_unable_reason(
+                face_score=candidate.face_score,
+                clip_face_score=candidate.clip_face_score,
+                top1_top2_margin=margin,
+                failure_reason=None,
+            )
+            candidate.top1_top2_margin = margin
+            candidate.unable_reason = unable_reason
+            candidate.risk_level = get_cross_domain_risk_level(
+                final_score=candidate.final_score,
+                face_score=candidate.face_score,
+                clip_face_score=candidate.clip_face_score,
+                clip_score=candidate.clip_score,
+                branch_hit_count=candidate.branch_hit_count,
+                top1_top2_margin=margin,
+                failure_reason=None,
+            )
+
         return candidates[:top_k_celebrities]

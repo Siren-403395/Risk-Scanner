@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 
 from src.common.config import load_config
 from src.common.hashing import sha256_file
+from src.evidence.build_evidence_pack import create_report, save_report
 from src.retrieval.search_topk import SimilaritySearcher
 
 
@@ -28,6 +29,7 @@ OUTPUT_COLUMNS = [
     "top1_final_score",
     "top1_risk_level",
     "top1_branch_hit_count",
+    "top1_top2_margin",
     "top3_candidates",
     "failure_reason",
 ]
@@ -45,6 +47,9 @@ def candidate_summary(candidates) -> str:
     for candidate in candidates[:3]:
         parts.append(
             f"{candidate.celebrity_name}:"
+            f"face={candidate.face_score},"
+            f"clip_face={candidate.clip_face_score},"
+            f"clip={candidate.clip_score},"
             f"final={candidate.final_score:.4f},"
             f"risk={candidate.risk_level},"
             f"branches={candidate.branch_hit_count}"
@@ -52,7 +57,7 @@ def candidate_summary(candidates) -> str:
     return " | ".join(parts)
 
 
-def evaluate(config_path: str, anime_dir: str, top_k: int, style_bucket: str) -> str:
+def evaluate(config_path: str, anime_dir: str, top_k: int, style_bucket: str) -> tuple[str, dict[str, int]]:
     config = load_config(config_path)
     reports_dir = Path(config["paths"]["reports_dir"])
     reports_dir.mkdir(parents=True, exist_ok=True)
@@ -62,6 +67,9 @@ def evaluate(config_path: str, anime_dir: str, top_k: int, style_bucket: str) ->
     rows = []
     for image_path in iter_images(anime_dir):
         candidates = searcher.search(image_path, top_k_celebrities=top_k, style_bucket=style_bucket)
+        failure_reason = searcher.last_failure_reason if not candidates else None
+        report = create_report(image_path, candidates, config, failure_reason=failure_reason, style_bucket=style_bucket)
+        save_report(report, reports_dir)
         top1 = candidates[0] if candidates else None
         rows.append(
             {
@@ -76,8 +84,9 @@ def evaluate(config_path: str, anime_dir: str, top_k: int, style_bucket: str) ->
                 "top1_final_score": top1.final_score if top1 else "",
                 "top1_risk_level": top1.risk_level if top1 else "",
                 "top1_branch_hit_count": top1.branch_hit_count if top1 else "",
+                "top1_top2_margin": top1.top1_top2_margin if top1 else "",
                 "top3_candidates": candidate_summary(candidates),
-                "failure_reason": searcher.last_failure_reason if not candidates else "",
+                "failure_reason": failure_reason or "",
             }
         )
 
@@ -85,7 +94,17 @@ def evaluate(config_path: str, anime_dir: str, top_k: int, style_bucket: str) ->
         writer = csv.DictWriter(handle, fieldnames=OUTPUT_COLUMNS)
         writer.writeheader()
         writer.writerows(rows)
-    return str(output_csv)
+
+    stats = {
+        "total_queries": len(rows),
+        "successful_queries": sum(1 for row in rows if row["top1_celebrity"]),
+        "failed_queries": sum(1 for row in rows if not row["top1_celebrity"]),
+        "high_risk_count": sum(1 for row in rows if row["top1_risk_level"] == "High"),
+        "medium_risk_count": sum(1 for row in rows if row["top1_risk_level"] == "Medium"),
+        "low_risk_count": sum(1 for row in rows if row["top1_risk_level"] == "Low"),
+        "unable_to_assess_count": sum(1 for row in rows if row["top1_risk_level"] == "Unable to Assess"),
+    }
+    return str(output_csv), stats
 
 
 def main() -> None:
@@ -101,10 +120,11 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    output_csv = evaluate(args.config, args.anime_dir, args.top_k, args.style_bucket)
+    output_csv, stats = evaluate(args.config, args.anime_dir, args.top_k, args.style_bucket)
     print(f"Wrote anime query evaluation: {output_csv}")
+    for key, value in stats.items():
+        print(f"{key}: {value}")
 
 
 if __name__ == "__main__":
     main()
-

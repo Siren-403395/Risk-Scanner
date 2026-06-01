@@ -21,6 +21,18 @@ def test_output_range():
 
 
 def test_cross_domain_fusion_renormalizes_missing_scores():
-    assert fuse_cross_domain_scores(None, 0.9, 0.5, "anime_2d") == pytest.approx(
-        ((0.5 * 0.45) + (0.9 * 0.35)) / (0.45 + 0.35)
+    assert fuse_cross_domain_scores(None, 0.5, 0.9, "anime_2d") == pytest.approx(
+        ((0.5 * 0.45) + (0.9 * 0.40)) / (0.45 + 0.40)
+    )
+
+
+def test_cross_domain_real_photo_weights():
+    assert fuse_cross_domain_scores(0.8, 0.4, 0.2, "real_photo") == pytest.approx(
+        (0.8 * 0.75) + (0.4 * 0.15) + (0.2 * 0.10)
+    )
+
+
+def test_cross_domain_anime_3d_weights():
+    assert fuse_cross_domain_scores(0.2, 0.8, 0.4, "anime_3d") == pytest.approx(
+        (0.2 * 0.30) + (0.8 * 0.45) + (0.4 * 0.25)
     )

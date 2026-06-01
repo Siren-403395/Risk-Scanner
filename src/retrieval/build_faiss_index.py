@@ -185,6 +185,19 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
                             "model_version": clip_extractor.model_version,
                         }
                     )
+                else:
+                    LOGGER.warning("Skipping clip_face embedding for %s: %s", image_path, clip_extractor.last_error)
+            elif face_embedding is not None:
+                reason = detection.failure_reason or "No aligned face crop available for clip_face embedding"
+                LOGGER.warning("Skipping clip_face embedding for %s: %s", image_path, reason)
+                failed_rows.append(
+                    {
+                        "image_id": row["image_id"],
+                        "celebrity_name": row["celebrity_name"],
+                        "file_path": str(image_path),
+                        "failure_reason": f"clip_face skipped: {reason}",
+                    }
+                )
 
     _write_index(face_vectors, index_dir / "face.index")
     if clip_vectors:

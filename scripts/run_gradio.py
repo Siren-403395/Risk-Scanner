@@ -33,6 +33,7 @@ def _candidate_rows(candidates):
                 "final_score": candidate.final_score,
                 "risk_level": candidate.risk_level,
                 "branch_hit_count": candidate.branch_hit_count,
+                "top1_top2_margin": candidate.top1_top2_margin,
                 "recommended_action": get_recommended_action(candidate.risk_level),
             }
         )
@@ -46,6 +47,7 @@ def _candidate_rows(candidates):
             "final_score",
             "risk_level",
             "branch_hit_count",
+            "top1_top2_margin",
             "recommended_action",
         ],
     )
@@ -72,10 +74,11 @@ def build_app(config_path: str):
                     "final_score",
                     "risk_level",
                     "branch_hit_count",
+                    "top1_top2_margin",
                     "recommended_action",
                 ]
             )
-            return empty, "No image uploaded", None, None, None, "", None
+            return empty, "No image uploaded", "", None, None, None, "", None
 
         source = Path(image_path)
         uploaded_path = uploads_dir / f"{source.stem}_{sha256_file(source)[:12]}{source.suffix or '.png'}"
@@ -87,6 +90,7 @@ def build_app(config_path: str):
             candidates,
             config,
             failure_reason=searcher.last_failure_reason if not candidates else None,
+            style_bucket=style_bucket,
         )
         report_path = save_report(report, reports_dir)
         overall = report["risk_level"]
@@ -95,7 +99,10 @@ def build_app(config_path: str):
         top1_path = candidates[0].evidence_paths[0] if candidates and candidates[0].evidence_paths else ""
         top1_preview = top1_path if top1_path and Path(top1_path).exists() else None
         query_face_crop = searcher.last_query_face_crop_path if searcher.last_query_face_crop_path else None
-        return _candidate_rows(candidates), overall, report_path, report, query_face_crop, top1_path, top1_preview
+        manual_review_message = ""
+        if report["risk_level"] == "Unable to Assess":
+            manual_review_message = "This sample requires manual review because the model confidence is insufficient."
+        return _candidate_rows(candidates), overall, manual_review_message, report_path, report, query_face_crop, top1_path, top1_preview
 
     def save_review(report: dict | None, reviewer_action: str, reviewer_note: str):
         if not report:
@@ -132,6 +139,7 @@ def build_app(config_path: str):
         gr.Markdown("Score is a model similarity signal, not a percentage or legal conclusion.")
         results = gr.Dataframe(label="Top-K candidates", interactive=False)
         overall_risk = gr.Textbox(label="Overall risk level", interactive=False)
+        manual_review_message = gr.Textbox(label="Manual review note", interactive=False)
         with gr.Row():
             query_face_crop = gr.Image(label="Detected query face crop", type="filepath")
             top1_reference_preview = gr.Image(label="Top-1 matched reference preview", type="filepath")
@@ -154,6 +162,7 @@ def build_app(config_path: str):
             outputs=[
                 results,
                 overall_risk,
+                manual_review_message,
                 report_file,
                 report_state,
                 query_face_crop,

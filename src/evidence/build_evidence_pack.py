@@ -22,9 +22,14 @@ def _as_dict(item: Any) -> dict[str, Any]:
 
 
 def _overall_risk(candidates: list[SearchCandidate] | list[dict[str, Any]], failure_reason: str | None) -> str:
+    if failure_reason:
+        return "Unable to Assess"
     if not candidates:
-        return "Medium" if failure_reason else "Low"
-    order = {"Low": 0, "Medium": 1, "High": 2}
+        return "Low"
+    first = _as_dict(candidates[0])
+    if first.get("risk_level") == "Unable to Assess":
+        return "Unable to Assess"
+    order = {"Low": 0, "Medium": 1, "High": 2, "Unable to Assess": -1}
     top = max((_as_dict(candidate).get("risk_level", "Low") for candidate in candidates), key=lambda level: order.get(level, 0))
     return top
 
@@ -34,9 +39,12 @@ def create_report(
     candidates: list[SearchCandidate] | list[dict[str, Any]],
     config: dict[str, Any],
     failure_reason: str | None = None,
+    style_bucket: str | None = None,
 ) -> dict[str, Any]:
     uploaded_path = Path(uploaded_image_path)
     top_k_results = [_as_dict(candidate) for candidate in candidates]
+    top1 = top_k_results[0] if top_k_results else {}
+    unable_reason = failure_reason or top1.get("unable_reason")
     report = {
         "report_id": f"report_{uuid.uuid4()}",
         "uploaded_image_path": str(uploaded_path),
@@ -44,6 +52,11 @@ def create_report(
         "created_at": utc_now_iso(),
         "top_k_results": top_k_results,
         "risk_level": _overall_risk(candidates, failure_reason),
+        "style_bucket": style_bucket,
+        "clip_face_score": top1.get("clip_face_score"),
+        "branch_hit_count": top1.get("branch_hit_count"),
+        "top1_top2_margin": top1.get("top1_top2_margin"),
+        "unable_reason": unable_reason,
         "model_versions": {
             "face": f"insightface:{config.get('models', {}).get('face_model_name', 'buffalo_l')}",
             "clip": f"open_clip:{config.get('models', {}).get('clip_model_name', 'ViT-B-32')}:{config.get('models', {}).get('clip_pretrained', 'unknown')}",

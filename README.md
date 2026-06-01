@@ -139,6 +139,8 @@ For cross-domain anime/AI character testing, the MVP uses three retrieval branch
 - `face_score`: InsightFace face embedding score.
 - `clip_score`: full-image CLIP visual/style score.
 - `clip_face_score`: CLIP score on detected/aligned face crops.
+- `branch_hit_count`: number of retrieval branches where the candidate appears.
+- `top1_top2_margin`: Top-1 final score minus Top-2 final score.
 
 The final score is fused by `style_bucket`:
 
@@ -148,6 +150,8 @@ The final score is fused by `style_bucket`:
 - `anime_2d`
 
 These scores are model similarity signals, not percentages or legal conclusions.
+
+Cross-domain Matching v0.2 adds `Unable to Assess` for cases where model confidence is insufficient, such as CLIP-only results or very small Top-1/Top-2 margins. `Unable to Assess` means the sample needs manual review; it is not a legal conclusion.
 
 To batch-evaluate anime/AI query images:
 
@@ -160,6 +164,105 @@ The output is:
 ```text
 artifacts/reports/anime_query_results.csv
 ```
+
+## 批量测试动漫/AI角色图
+
+Place anime or AI character query images under:
+
+```text
+data/sample_subset/anime/
+```
+
+Supported formats are `.jpg`, `.jpeg`, `.png`, and `.webp`, case-insensitive. The evaluator scans this folder recursively and calls the existing `SimilaritySearcher`; it does not reimplement or train models.
+
+Run:
+
+```powershell
+python scripts/evaluate_anime_queries.py --config configs/dev.yaml --anime-dir data/sample_subset/anime --top-k 5
+```
+
+The script writes one JSON evidence report per query image and a CSV summary:
+
+```text
+artifacts/reports/anime_query_results.csv
+```
+
+For manual baseline labeling, fill in:
+
+```text
+data/sample_subset/anime_labels.csv
+```
+
+Allowed `style_bucket` values:
+
+- `real_photo`
+- `semi_real_ai`
+- `anime_3d`
+- `anime_2d`
+
+Allowed `human_similarity_level` values:
+
+- `high`
+- `medium`
+- `low`
+- `none`
+- `unsure`
+
+Current results are a cross-domain MVP baseline only and do not represent a legal conclusion.
+
+## 根据人工意见填充 anime_labels.csv
+
+Use this helper when you have written manual opinions for anime/AI query images and want to turn them into structured evaluation labels.
+
+Workflow:
+
+1. Put anime/AI character images under `data/sample_subset/anime/`.
+2. Run the system baseline:
+
+```powershell
+python scripts/evaluate_anime_queries.py --config configs/dev.yaml --anime-dir data/sample_subset/anime --top-k 5 --style-bucket anime_3d
+```
+
+3. Write human opinions in:
+
+```text
+data/sample_subset/anime_manual_opinions.csv
+```
+
+The file has two columns:
+
+```text
+query_image,user_opinion
+```
+
+Example:
+
+```text
+semi_real_ai_female/anime_001.jpg,我觉得有点像杨幂，主要是眉眼和脸型有相似，但不是特别明显，建议人工复核
+```
+
+4. Fill or update structured labels:
+
+```powershell
+python scripts/fill_anime_labels_from_opinions.py --opinions data/sample_subset/anime_manual_opinions.csv --labels data/sample_subset/anime_labels.csv
+```
+
+By default, existing non-empty labels are not overwritten. To replace them:
+
+```powershell
+python scripts/fill_anime_labels_from_opinions.py --opinions data/sample_subset/anime_manual_opinions.csv --labels data/sample_subset/anime_labels.csv --overwrite
+```
+
+The script writes:
+
+```text
+data/sample_subset/anime_labels.csv
+artifacts/reports/anime_label_fill_log.csv
+```
+
+Then compare `data/sample_subset/anime_labels.csv` with `artifacts/reports/anime_query_results.csv` to evaluate whether the system is trustworthy enough for your internal screening workflow.
+
+Important: `anime_labels.csv` is a human-label file. It is not a system prediction and should not be copied from system output.
 
 ## Run Gradio Demo
 

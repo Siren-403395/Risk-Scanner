@@ -52,8 +52,11 @@ class SearchCandidate(BaseModel):
     evidence_paths: list[str] = Field(default_factory=list)
     appeared_in_face_topk: bool = False
     appeared_in_clip_topk: bool = False
+    appeared_in_clip_full_topk: bool = False
     appeared_in_clip_face_topk: bool = False
     branch_hit_count: int = 0
+    top1_top2_margin: float | None = None
+    unable_reason: str | None = None
 
 
 class RiskReport(BaseModel):
@@ -67,6 +70,9 @@ class RiskReport(BaseModel):
     index_version: str
     thresholds_version: str
     warning: str
+    style_bucket: str | None = None
+    top1_top2_margin: float | None = None
+    unable_reason: str | None = None
     failure_reason: str | None = None
 
 

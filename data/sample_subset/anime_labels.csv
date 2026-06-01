@@ -1,0 +1,6 @@
+query_image,style_bucket,expected_candidate,human_likeness_level,should_review,notes
+semi_real_ai_female/anime_001.jpg,semi_real_ai,yangmi,review_worthy_likeness,yes,我觉得有点像杨幂，主要是眉眼和脸型有相似，但不是特别明显，建议人工复核
+semi_real_ai_female/anime_002.jpg,semi_real_ai,none,clear_not_similar,no,不像任何明星，普通原创角色，可以通过
+anime_3d/anime_003.jpg,anime_3d,zhang_linghe,some_shared_traits,no,有点像张凌赫，发型和气质像，但脸部结构不像，风险不高
+anime_2d/anime_004.jpg,anime_2d,unsure,unable_to_assess,yes,二次元风格太强，鼻子嘴巴信息太少，我觉得无法判断，需要人工看；需要人工确认
+hard_negative/anime_005.jpg,hard_negative,fan_bingbing,review_worthy_likeness,yes,有点像范冰冰的妆造和气质，但脸不像，属于灰区样本，需要复核
