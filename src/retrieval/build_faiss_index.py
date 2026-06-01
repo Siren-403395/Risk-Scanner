@@ -16,6 +16,11 @@ from src.common.config import load_config
 from src.common.logger import get_logger
 from src.inference.detect_align import FaceDetector
 from src.inference.embed_face import FaceEmbedder
+from src.inference.extract_geometry import (
+    extract_geo_features_from_landmarks,
+    geo_feature_dict_to_vector,
+    get_geo_feature_names,
+)
 from src.inference.extract_style import ClipStyleExtractor
 
 
@@ -30,12 +35,26 @@ METADATA_COLUMNS = [
     "model_name",
     "model_version",
 ]
+GEO_METADATA_COLUMNS = [
+    "image_id",
+    "celebrity_name",
+    "file_path",
+    "aligned_face_path",
+    "embedding_type",
+    "geo_quality",
+    "model_name",
+    "model_version",
+    "feature_names",
+    "missing_features",
+]
 FAILED_COLUMNS = ["image_id", "celebrity_name", "file_path", "failure_reason"]
+GEO_MODEL_NAME = "geometric_ratio_v0.3"
+GEO_MODEL_VERSION = "v0.3-B"
 
 
-def _empty_metadata(path: Path) -> None:
+def _empty_metadata(path: Path, columns: list[str] | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(columns=METADATA_COLUMNS).to_csv(path, index=False)
+    pd.DataFrame(columns=columns or METADATA_COLUMNS).to_csv(path, index=False)
 
 
 def _write_index(vectors: list[np.ndarray], output_path: Path) -> None:
@@ -55,6 +74,16 @@ def _write_index(vectors: list[np.ndarray], output_path: Path) -> None:
     faiss.write_index(index, str(output_path))
 
 
+def _prepare_geo_vector(vector: np.ndarray | None) -> np.ndarray | None:
+    if vector is None:
+        return None
+    prepared = np.nan_to_num(np.asarray(vector, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    norm = np.linalg.norm(prepared)
+    if not np.isfinite(norm) or norm <= 0:
+        return None
+    return prepared / norm
+
+
 def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any]:
     config = load_config(config_path)
     paths = config["paths"]
@@ -67,6 +96,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     face_metadata_path = index_dir / "face_metadata.csv"
     clip_metadata_path = index_dir / "clip_metadata.csv"
     clip_face_metadata_path = index_dir / "clip_face_metadata.csv"
+    geo_metadata_path = index_dir / "geo_metadata.csv"
 
     index_dir.mkdir(parents=True, exist_ok=True)
     embeddings_dir.mkdir(parents=True, exist_ok=True)
@@ -81,6 +111,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
         _empty_metadata(face_metadata_path)
         _empty_metadata(clip_metadata_path)
         _empty_metadata(clip_face_metadata_path)
+        _empty_metadata(geo_metadata_path, GEO_METADATA_COLUMNS)
         pd.DataFrame(columns=FAILED_COLUMNS).to_csv(failed_path, index=False)
         LOGGER.warning("Manifest is empty; no indexes were built.")
         return {
@@ -88,6 +119,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
             "indexed_face_images": 0,
             "indexed_clip_images": 0,
             "indexed_clip_face_images": 0,
+            "indexed_geo_images": 0,
             "failed_images": 0,
         }
 
@@ -112,15 +144,48 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     face_vectors: list[np.ndarray] = []
     clip_vectors: list[np.ndarray] = []
     clip_face_vectors: list[np.ndarray] = []
+    geo_vectors: list[np.ndarray] = []
     face_rows: list[dict[str, Any]] = []
     clip_rows: list[dict[str, Any]] = []
     clip_face_rows: list[dict[str, Any]] = []
+    geo_rows: list[dict[str, Any]] = []
     failed_rows: list[dict[str, str]] = []
+    geo_feature_names = get_geo_feature_names()
 
     for row in tqdm(manifest.to_dict("records"), desc="Indexing celebrity images"):
         image_path = Path(row["file_path"])
         detection = face_detector.detect_and_align(image_path, paths["aligned_faces_dir"])
         aligned_face_path = detection.aligned_face_path if detection.detected else ""
+
+        geo_features = extract_geo_features_from_landmarks(detection.landmarks)
+        geo_vector = _prepare_geo_vector(geo_feature_dict_to_vector(geo_features))
+        if geo_vector is None:
+            LOGGER.warning("Skipping geo features for %s: geo_feature_failed", image_path)
+            failed_rows.append(
+                {
+                    "image_id": row["image_id"],
+                    "celebrity_name": row["celebrity_name"],
+                    "file_path": str(image_path),
+                    "failure_reason": "geo_feature_failed",
+                }
+            )
+        else:
+            geo_vectors.append(geo_vector)
+            geo_rows.append(
+                {
+                    "image_id": row["image_id"],
+                    "celebrity_name": row["celebrity_name"],
+                    "file_path": row["file_path"],
+                    "aligned_face_path": aligned_face_path,
+                    "embedding_type": "geo",
+                    "geo_quality": geo_features.get("geo_quality", ""),
+                    "model_name": GEO_MODEL_NAME,
+                    "model_version": GEO_MODEL_VERSION,
+                    "feature_names": ";".join(geo_feature_names),
+                    "missing_features": ";".join(geo_features.get("missing_features", [])),
+                }
+            )
+
         face_embedding = face_embedder.get_embedding(image_path)
         if face_embedding is None:
             failed_rows.append(
@@ -204,6 +269,8 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
         _write_index(clip_vectors, index_dir / "clip.index")
     if clip_face_vectors:
         _write_index(clip_face_vectors, index_dir / "clip_face.index")
+    if geo_vectors:
+        _write_index(geo_vectors, index_dir / "geo.index")
 
     if face_rows:
         pd.DataFrame(face_rows, columns=METADATA_COLUMNS).to_csv(face_metadata_path, index=False)
@@ -220,6 +287,11 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
     else:
         _empty_metadata(clip_face_metadata_path)
 
+    if geo_rows:
+        pd.DataFrame(geo_rows, columns=GEO_METADATA_COLUMNS).to_csv(geo_metadata_path, index=False)
+    else:
+        _empty_metadata(geo_metadata_path, GEO_METADATA_COLUMNS)
+
     pd.DataFrame(failed_rows, columns=FAILED_COLUMNS).to_csv(failed_path, index=False)
 
     stats = {
@@ -227,6 +299,7 @@ def build_indexes(config_path: str | Path = "configs/dev.yaml") -> dict[str, Any
         "indexed_face_images": int(len(face_rows)),
         "indexed_clip_images": int(len(clip_rows)),
         "indexed_clip_face_images": int(len(clip_face_rows)),
+        "indexed_geo_images": int(len(geo_rows)),
         "failed_images": int(len(failed_rows)),
     }
     LOGGER.info("Index build stats: %s", stats)
