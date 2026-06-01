@@ -153,6 +153,10 @@ These scores are model similarity signals, not percentages or legal conclusions.
 
 Cross-domain Matching v0.2 adds `Unable to Assess` for cases where model confidence is insufficient, such as CLIP-only results or very small Top-1/Top-2 margins. `Unable to Assess` means the sample needs manual review; it is not a legal conclusion.
 
+## v0.3-A Geometric Attribute Core
+
+v0.3-A adds an independent geometric feature core for future `geo_attr_score` work. It is not connected to `build_index`, search, or Gradio yet. Geometric features are intended as auxiliary explanation signals only; `geo_attr_score` is not a legal conclusion and will not independently route a case to High.
+
 To batch-evaluate anime/AI query images:
 
 ```powershell
