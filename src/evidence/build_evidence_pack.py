@@ -11,14 +11,25 @@ from src.common.schemas import SearchCandidate, utc_now_iso
 
 WARNING = "This report is for internal similarity risk screening only and does not constitute a legal conclusion."
 TOOL_WARNING = "This tool is for internal similarity risk screening only and does not constitute a legal conclusion."
+GEO_NOTE = (
+    "geo_attr_score is an experimental geometric similarity signal based on normalized facial proportions. "
+    "It is not used to independently determine risk level."
+)
+GEO_CANDIDATE_FIELDS = {
+    "geo_attr_score": None,
+    "geo_quality": None,
+    "geo_branch_hit": None,
+}
 
 
 def _as_dict(item: Any) -> dict[str, Any]:
     if hasattr(item, "model_dump"):
-        return item.model_dump()
-    if hasattr(item, "dict"):
-        return item.dict()
-    return dict(item)
+        data = item.model_dump()
+    elif hasattr(item, "dict"):
+        data = item.dict()
+    else:
+        data = dict(item)
+    return {**GEO_CANDIDATE_FIELDS, **data}
 
 
 def _overall_risk(candidates: list[SearchCandidate] | list[dict[str, Any]], failure_reason: str | None) -> str:
@@ -65,6 +76,7 @@ def create_report(
         "thresholds_version": "mvp-v0.1",
         "warning": WARNING,
         "tool_warning": TOOL_WARNING,
+        "geo_note": GEO_NOTE,
         "failure_reason": failure_reason,
     }
     return report
